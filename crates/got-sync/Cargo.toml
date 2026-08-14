@@ -1,0 +1,13 @@
+[package]
+name = "got-sync"
+description = "got: one-way air-gapped bundle sync (chunk-index-diff)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+got-core = { workspace = true }
+got-store = { workspace = true }

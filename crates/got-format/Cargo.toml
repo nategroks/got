@@ -1,0 +1,12 @@
+[package]
+name = "got-format"
+description = "got: versioned format drivers — identify / semantic_model / diff / merge_policy / fidelity_check"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+got-core = { workspace = true }

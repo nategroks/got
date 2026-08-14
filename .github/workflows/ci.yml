@@ -1,0 +1,133 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+# One in-flight run per ref; newer pushes cancel older runs.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Fail the build on any warning so lint debt never accumulates.
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Linux: format, lint, build, test. The correctness gate.
+  # ---------------------------------------------------------------------------
+  lint-and-test:
+    name: Linux build + test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy (all targets, warnings are errors)
+        run: cargo clippy --workspace --all-targets --all-features
+
+      - name: Build
+        run: cargo build --workspace --all-targets
+
+      - name: Test
+        run: cargo test --workspace --all-features
+
+  # ---------------------------------------------------------------------------
+  # Windows: produce the single static .exe that is got's real deliverable.
+  #
+  # We build the MSVC target on a native Windows runner (the compliance-grade
+  # path). `crt-static` links the CRT into the binary so the .exe runs on a bare
+  # OT workstation with no VC++ redistributable installed.
+  #
+  # MINGW FALLBACK (documented, not the default): if a native Windows runner is
+  # ever unavailable, cross-compile from Linux for x86_64-pc-windows-gnu:
+  #     rustup target add x86_64-pc-windows-gnu
+  #     sudo apt-get install -y gcc-mingw-w64-x86-64
+  #     RUSTFLAGS="-C target-feature=+crt-static" \
+  #       cargo build --release --target x86_64-pc-windows-gnu -p got-cli
+  # The gnu toolchain links against msvcrt.dll rather than the UCRT; it is a
+  # convenience build, not the acceptance artifact. Final acceptance always
+  # happens on real Windows with the MSVC build below.
+  # ---------------------------------------------------------------------------
+  windows-static-exe:
+    name: Windows static .exe (MSVC)
+    runs-on: windows-latest
+    env:
+      # Statically link the C runtime → a truly standalone single .exe.
+      RUSTFLAGS: "-C target-feature=+crt-static -D warnings"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (MSVC target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build static release binary
+        run: cargo build --release --target x86_64-pc-windows-msvc -p got-cli
+
+      - name: Sanity-check the binary runs and is standalone
+        shell: pwsh
+        run: |
+          $exe = "target/x86_64-pc-windows-msvc/release/got.exe"
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "got --version failed on Windows" }
+          # Confirm no dependency on the VC++ runtime DLLs (crt-static worked).
+          $deps = & dumpbin /dependents $exe | Select-String "vcruntime|msvcp"
+          if ($deps) { throw "binary depends on VC++ runtime: $deps" }
+
+      - name: Upload got.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: got-x86_64-pc-windows-msvc
+          path: target/x86_64-pc-windows-msvc/release/got.exe
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Wine smoke test: prove the Windows .exe at least starts and prints its
+  # version under wine on Linux. This is an early tripwire, NOT acceptance —
+  # final acceptance happens on real Windows (see DoD in CLAUDE.md).
+  # ---------------------------------------------------------------------------
+  wine-smoke:
+    name: Wine smoke (got --version)
+    runs-on: ubuntu-latest
+    needs: windows-static-exe
+    steps:
+      - name: Download got.exe artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: got-x86_64-pc-windows-msvc
+          path: dist
+
+      - name: Install wine
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends wine wine64 xvfb
+
+      - name: Run got.exe --version under wine
+        run: |
+          export WINEDEBUG=-all
+          export WINEPREFIX="$HOME/.wine-got"
+          # Console app: no display needed, but xvfb-run keeps wine quiet about
+          # any display probing and stabilizes the first-run prefix creation.
+          out="$(xvfb-run -a wine dist/got.exe --version 2>/dev/null)"
+          echo "wine output: $out"
+          echo "$out" | grep -Eq '^got [0-9]+\.[0-9]+\.[0-9]+' \
+            || { echo "got --version did not run under wine"; exit 1; }
