@@ -3,14 +3,18 @@
 //! Every verb in got's vocabulary is registered here (see `CLAUDE.md`
 //! "Vocabulary"). git terms are forbidden in the UX on purpose: got is not git.
 //!
-//! In M0 every verb is a **stub** that prints the milestone it becomes real in.
-//! This keeps the surface honest — a user always learns *when* a capability
-//! arrives, never gets a silent no-op, and never sees git vocabulary.
+//! M1 makes `init`, `ingest`, `materialize`, and `fsck` real (the chunk store);
+//! every other verb is still a stub that prints the milestone it becomes real
+//! in. `ingest` is a **temporary dev verb** — `harvest` replaces it in M4.
 
 #![forbid(unsafe_code)]
 
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use got_core::Milestone;
+use got_store::Store;
 
 /// got — a bitemporal, reconciliation-centric configuration ledger for live
 /// distributed control systems.
@@ -22,9 +26,7 @@ use got_core::Milestone;
     long_about = "got records both human intent and plant reality for DCS \
                   configuration. It is inspired by git's correctness \
                   engineering but is not git: its own object model, storage \
-                  engine, and vocabulary.\n\n\
-                  This build is an M0 scaffold: every verb is registered but \
-                  prints the milestone it becomes real in."
+                  engine, and vocabulary."
 )]
 struct Cli {
     /// Increase log verbosity (repeat for more: -v, -vv).
@@ -39,7 +41,36 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Initialize a new got repository (chunk packs + recomputable index).
-    Init,
+    Init {
+        /// Directory to initialize (defaults to the current directory).
+        path: Option<PathBuf>,
+    },
+
+    /// Ingest a file's bytes into the store (temporary dev verb; `harvest`
+    /// replaces it in M4).
+    Ingest {
+        /// File to ingest.
+        path: PathBuf,
+        /// Label to tag the ingested content with.
+        #[arg(long)]
+        tag: String,
+    },
+
+    /// Reconstruct stored content into a staging directory, byte-exact.
+    Materialize {
+        /// A byte hash (`sha256:…` or 64-hex) or a label.
+        target: String,
+        /// Staging directory to write into.
+        #[arg(long)]
+        out: PathBuf,
+    },
+
+    /// Verify packs and optionally rebuild the index from packs alone.
+    Fsck {
+        /// Rebuild the SQLite index entirely from the packs.
+        #[arg(long)]
+        rebuild_index: bool,
+    },
 
     // --- capture & compare -------------------------------------------------
     /// Read-only capture from a plant or its exports. Never writes to prod.
@@ -83,12 +114,9 @@ enum Command {
 }
 
 impl Command {
-    /// Which milestone makes this verb real. Every stub reports this so users
-    /// know exactly when to expect the capability.
-    fn milestone(&self) -> Milestone {
+    /// Milestone for verbs that are still stubs.
+    fn stub_milestone(&self) -> Milestone {
         match self {
-            Command::Init => Milestone::M1,
-
             Command::Harvest
             | Command::Drift
             | Command::Reconcile
@@ -100,20 +128,19 @@ impl Command {
             | Command::ChangeOrder
             | Command::Bundle
             | Command::ApplyBundle => Milestone::M4,
-
             Command::StageDeploy | Command::CommitDeploy => Milestone::M5,
-
-            // attest is reserved for v2 — fields only, no behavior. It is not
-            // on the M0–M5 track; report it as the last shipping milestone so
-            // the message is unambiguous but not misleading.
             Command::Attest => Milestone::M5,
+            // Real verbs never reach here.
+            Command::Init { .. }
+            | Command::Ingest { .. }
+            | Command::Materialize { .. }
+            | Command::Fsck { .. } => Milestone::M1,
         }
     }
 
-    /// Stable, human-facing verb name as typed on the command line.
-    fn verb(&self) -> &'static str {
+    /// Stable, human-facing verb name for stub messaging.
+    fn stub_verb(&self) -> &'static str {
         match self {
-            Command::Init => "init",
             Command::Harvest => "harvest",
             Command::Drift => "drift",
             Command::Reconcile => "reconcile",
@@ -128,29 +155,97 @@ impl Command {
             Command::Bundle => "bundle",
             Command::ApplyBundle => "apply-bundle",
             Command::Attest => "attest",
+            _ => "",
         }
     }
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
     init_tracing(cli.verbose);
+    match run(&cli.command) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
 
-    match &cli.command {
-        // `attest` gets a bespoke, honest message: it is a v2 reservation, not
-        // a scheduled M0–M5 verb.
+fn run(command: &Command) -> Result<()> {
+    match command {
+        Command::Init { path } => {
+            let parent = match path {
+                Some(p) => p.clone(),
+                None => std::env::current_dir().context("resolving current directory")?,
+            };
+            let store = Store::init(&parent).context("initializing repository")?;
+            let _ = store;
+            println!(
+                "initialized empty got repository in {}/.got",
+                parent.display()
+            );
+            Ok(())
+        }
+        Command::Ingest { path, tag } => {
+            let cwd = std::env::current_dir().context("resolving current directory")?;
+            let mut store = Store::discover(&cwd).context("opening repository")?;
+            let outcome = store
+                .ingest(path, tag.as_bytes())
+                .with_context(|| format!("ingesting {}", path.display()))?;
+            println!("ingested {}", path.display());
+            println!("  byte_hash:   {}", outcome.byte_hash);
+            println!("  total_len:   {} bytes", outcome.total_len);
+            println!(
+                "  chunks:      {} new, {} deduplicated",
+                outcome.new_chunks, outcome.dedup_chunks
+            );
+            match &outcome.pack_id {
+                Some(id) => println!("  pack:        {id} ({} bytes)", outcome.new_pack_bytes),
+                None => println!("  pack:        none (fully deduplicated)"),
+            }
+            Ok(())
+        }
+        Command::Materialize { target, out } => {
+            let cwd = std::env::current_dir().context("resolving current directory")?;
+            let store = Store::discover(&cwd).context("opening repository")?;
+            let path = store
+                .materialize(target, out)
+                .with_context(|| format!("materializing {target}"))?;
+            println!("materialized (hash-verified) to {}", path.display());
+            Ok(())
+        }
+        Command::Fsck { rebuild_index } => {
+            let cwd = std::env::current_dir().context("resolving current directory")?;
+            let mut store = Store::discover(&cwd).context("opening repository")?;
+            let report = store.fsck(*rebuild_index).context("fsck")?;
+            println!(
+                "fsck: {} packs, {} chunks, {} blobs{}",
+                report.packs,
+                report.chunks,
+                report.blobs,
+                if report.rebuilt_index {
+                    " (index rebuilt)"
+                } else {
+                    ""
+                }
+            );
+            Ok(())
+        }
         Command::Attest => {
             println!(
                 "got attest: reserved for v2 (historian / proof-test \
                  attestation). Fields are reserved; no behavior is built."
             );
+            Ok(())
         }
-        cmd => {
+        stub => {
             println!(
                 "got {}: not yet implemented ({})",
-                cmd.verb(),
-                cmd.milestone()
+                stub.stub_verb(),
+                stub.stub_milestone()
             );
+            Ok(())
         }
     }
 }
@@ -174,7 +269,6 @@ fn init_tracing(verbose: u8) {
         .with_writer(std::io::stderr)
         .finish();
 
-    // Ignore the error if a subscriber is already set (e.g. in tests).
     let _ = tracing::subscriber::set_global_default(subscriber);
 }
 
@@ -185,8 +279,6 @@ mod tests {
 
     #[test]
     fn cli_definition_is_valid() {
-        // Fails at test time if the derive produces an inconsistent command
-        // tree (duplicate names, bad arg config, etc.).
         Cli::command().debug_assert();
     }
 
@@ -196,6 +288,9 @@ mod tests {
         let names: Vec<&str> = cmd.get_subcommands().map(clap::Command::get_name).collect();
         for expected in [
             "init",
+            "ingest",
+            "materialize",
+            "fsck",
             "harvest",
             "drift",
             "reconcile",
@@ -217,7 +312,6 @@ mod tests {
 
     #[test]
     fn no_git_vocabulary_leaks_into_verbs() {
-        // git terms are forbidden in the UX (CLAUDE.md "Vocabulary").
         let cmd = Cli::command();
         let forbidden = [
             "merge", "branch", "checkout", "clone", "commit", "push", "pull", "stash",

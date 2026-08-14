@@ -12,15 +12,33 @@ as a first-class object.
 
 ## Status
 
-**M0 — scaffold + CI.** The workspace, the algorithm-tagged hash abstraction,
-and the CLI verb surface (stubs) are in place. No storage code yet.
+**M1 — chunk store + ingest/materialize.** The durable, content-addressed chunk
+store is in place: FastCDC chunking, append-only packs, a recomputable SQLite
+index, and byte-exact hash-verified restore.
 
 ```bash
 cargo build --workspace
 cargo test  --workspace
-./target/debug/got --version
-./target/debug/got harvest        # → "got harvest: not yet implemented (M4)"
+
+# Dev verbs (ingest is a stand-in for harvest, which arrives in M4):
+./target/debug/got init
+./target/debug/got ingest controller.ckpt --tag baseline-2026-08
+./target/debug/got materialize baseline-2026-08 --out ./staging   # byte-exact
+./target/debug/got fsck --rebuild-index                            # rebuild cache from packs
 ```
+
+### Acceptance (crash + ≥2 GiB round-trip)
+
+The heavy suites are `#[ignore]`d in the normal run. To execute them — including
+the crash-consistency harness (kills a live ingest at random points) and the
+≥2 GiB streaming round-trip — run this **single command** on the target machine
+(this is the command to run on a real Windows workstation for final acceptance):
+
+```bash
+cargo test -p got-store -p got-cli --release -- --ignored
+```
+
+Override the huge-file size with `GOT_LARGE_BYTES=<n>` if needed (default ≥2 GiB).
 
 ## Where to start
 

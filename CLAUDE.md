@@ -140,6 +140,36 @@ Full rationale in `docs/adr/0002-storage-doctrine.md`. Summary:
 - **Stat-cache rule** (racy-git lesson): never trust an `mtime` equal to the
   index's own timestamp — **re-hash. Content hash is truth; stat is a hint.**
 
+### Storage engine (M1) — as built
+
+The `got-store` crate implements the above. Details a later milestone builds on:
+
+- **On-disk layout:** `.got/{config, packs/, quarantine/, index.sqlite}` and
+  `packs/MANIFEST`. `config` is versioned ciborium (pins FastCDC min/avg/max =
+  16/64/256 KiB and the identity `HashAlgo`).
+- **Pack = the atomic commit unit.** A pack is a self-describing stream of
+  `chunk` and `blob` records (format in `crates/got-store/src/pack.rs`), named
+  `pack-<sha256-of-pack-bytes>.gotpack`. Each ingest writes **one complete pack**
+  into `quarantine/`, fsyncs it, then atomically renames it into `packs/` — that
+  rename is the **commit point**. `EEXIST` on the content-addressed name is dedup
+  success. A torn write can therefore only ever exist in `quarantine/`, which the
+  sweeper reclaims on open; no partial state is visible.
+- **Commit order:** pack rename → `MANIFEST` (`.lock` + atomic rename) → SQLite
+  **last**, in one transaction. Durability barrier is **one** data fsync + one
+  dir fsync per ingest, never per chunk.
+- **SQLite tables:** `packs`, `chunks` (hash → pack/offset/len/compression),
+  `blobs` (`byte_hash` → total_len, mtime_nanos, ordered chunk list), `tags`
+  (label bytes → `byte_hash`; labels are uninterpreted bytes, never paths).
+- **`fsck --rebuild-index`** scans `packs/*.gotpack`, re-hashing every chunk, and
+  rebuilds the index **and** manifest from packs alone. The manifest is an
+  ordering aid, not a source of truth. Deleting `index.sqlite` loses nothing.
+- **Deviations from the M1 sketch (with reasons):** `memmap2` is **not** used —
+  every crate is `#![forbid(unsafe_code)]` and its `map` is unsafe; pack reads
+  use buffered `seek`+`read`. Directory fsync is **unix-only** (Windows directory
+  handles do not support `sync_all`; the atomic rename is relied on there). Chunk
+  payloads are zstd-compressed with a **raw fallback** when compression would not
+  shrink them (so incompressible controller data never inflates).
+
 ---
 
 ## Concurrency
@@ -183,8 +213,8 @@ config — cut points must be reproducible forever) · `rusqlite` (bundled) ·
 Build strictly in order. Do not start a milestone's code before the previous
 one's Definition of Done is met.
 
-- **M0 — scaffold + CI.** *(this milestone)*
-- **M1 — chunk store + ingest/materialize.**
+- **M0 — scaffold + CI.** ✅ done
+- **M1 — chunk store + ingest/materialize.** ✅ done *(current)*
 - **M2 — object model + Prolly-tree asset graph** (spike-first, DIY fallback).
 - **M3 — format drivers + dual-hash + semantic diff.**
 - **M4 — verbs** (harvest / drift / ledger / baseline / lock) **+ bundle sync.**
@@ -194,6 +224,12 @@ Verb → milestone map (also encoded in `got-cli`): `init` → M1; `harvest`,
 `drift`, `reconcile`, `lock`, `unlock`, `baseline`, `lineage`, `ledger`,
 `change-order`, `bundle`, `apply-bundle` → M4; `stage-deploy`, `commit-deploy`
 → M5; `attest` → reserved for v2.
+
+**Dev verbs (M1, temporary).** `ingest <path> --tag <label>` (a stand-in for
+`harvest`, which replaces it in M4), `materialize <byte_hash|label> --out <dir>`
+(byte-exact, hash-verified restore), and `fsck [--rebuild-index]` (integrity
+check + full index reconstruction from packs). These exist to exercise the
+store; `ingest` is **not** a harvest and carries no plant semantics.
 
 ---
 

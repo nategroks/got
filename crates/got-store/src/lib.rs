@@ -1,21 +1,29 @@
 //! `got-store` — the storage engine: append-only chunk packs plus a
 //! **recomputable** SQLite index/cache.
 //!
-//! Doctrine this crate must uphold (see `CLAUDE.md` "Storage & durability"):
-//! * SQLite is a cache, never a source of truth — deleting it must never lose
-//!   data; a full rebuild from packs is a supported, tested operation.
-//! * Atomic write protocol for every mutable file: write temp → fsync data →
-//!   atomic rename/link → fsync directory. Batch fsync once per ingest
-//!   transaction, not per chunk.
-//! * Quarantine-then-migrate for all newly harvested chunks.
-//! * Reftable-style binary block store for refs/lineage/ledger; names are
-//!   uninterpreted bytes, never filesystem paths.
-//! * Byte-exact fidelity (I2): restore always sources stored raw bytes,
-//!   hash-verified. Semantic models are never a restore source.
+//! See `CLAUDE.md` ("Storage & durability doctrine") for the rules this crate
+//! upholds. The public surface is the [`Store`] type plus its configuration and
+//! error taxonomy; the pack format, chunker, and index are public so tests (and
+//! later `fsck` tooling) can reach them, but the intended entry point is
+//! [`Store`].
 //!
-//! **Status: M0 scaffold — no storage code yet.** Building starts in M1.
+//! Byte-exact fidelity (I2): `materialize` always sources stored raw bytes and
+//! verifies them against the stored `byte_hash` before exposing output. No
+//! content transformation happens anywhere in this crate.
 
 #![forbid(unsafe_code)]
 
-/// The milestone at which this crate gains real behavior.
+pub mod chunker;
+pub mod config;
+pub mod error;
+mod fsutil;
+pub mod index;
+pub mod pack;
+mod store;
+
+pub use config::StoreConfig;
+pub use error::{Result, StoreError};
+pub use store::{FsckReport, IngestOutcome, Store};
+
+/// The milestone at which this crate gained real behavior.
 pub const IMPLEMENTED_IN: got_core::Milestone = got_core::Milestone::M1;

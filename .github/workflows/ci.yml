@@ -46,6 +46,34 @@ jobs:
         run: cargo test --workspace --all-features
 
   # ---------------------------------------------------------------------------
+  # Heavy suites (Linux, release): the crash-consistency harness and the ≥2 GiB
+  # round-trip. These are `#[ignore]`d in the normal test job because they spawn
+  # processes / move gigabytes; here they run explicitly. This is the same
+  # command a Windows operator runs for final acceptance (see README).
+  # ---------------------------------------------------------------------------
+  heavy-tests:
+    name: Linux heavy tests (crash + ≥2 GiB)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Free disk headroom for the ≥2 GiB round-trip
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android || true
+          df -h /
+
+      - name: Run ignored heavy tests (release)
+        run: cargo test -p got-store -p got-cli --release -- --ignored --nocapture
+
+  # ---------------------------------------------------------------------------
   # Windows: produce the single static .exe that is got's real deliverable.
   #
   # We build the MSVC target on a native Windows runner (the compliance-grade

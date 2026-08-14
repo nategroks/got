@@ -21,6 +21,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod fspath;
 pub mod hash;
 
 pub use hash::{Digest, HashAlgo, HashError, Hasher, MAX_DIGEST_LEN};

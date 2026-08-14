@@ -10,5 +10,21 @@ authors.workspace = true
 
 [dependencies]
 got-core = { workspace = true }
-# M1 pulls in: fastcdc, rusqlite (bundled), zstd, memmap2, tempfile, ciborium,
-# walkdir — declared in the workspace allowlist, opted in when M1 begins.
+serde = { workspace = true }
+ciborium = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+fastcdc = { workspace = true }
+rusqlite = { workspace = true }
+zstd = { workspace = true }
+tempfile = { workspace = true }
+walkdir = { workspace = true }
+
+# NOTE: memmap2 is on the allowlist and the M1 guide mentions it for large-pack
+# reads, but every crate is `#![forbid(unsafe_code)]` and memmap2's map is
+# unsafe. M1 uses buffered seek+read instead; revisit with a maintainer ADR if
+# profiling ever justifies the unsafe.
+
+[dev-dependencies]
+proptest = { workspace = true }
+tempfile = { workspace = true }
