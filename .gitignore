@@ -1,0 +1,7 @@
+/target
+**/*.rs.bk
+*.pdb
+
+# got working data (never commit repository state or harvested plant data)
+*.got-pack
+/.got/

@@ -1,0 +1,71 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/got-core",
+    "crates/got-store",
+    "crates/got-model",
+    "crates/got-format",
+    "crates/got-sync",
+    "crates/got-cli",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.82"
+license = "Apache-2.0"
+repository = "https://github.com/nategroks/got"
+authors = ["got contributors"]
+
+# ---------------------------------------------------------------------------
+# Dependency allowlist (see CLAUDE.md "Dependency allowlist").
+# Nothing outside this list is added without explicit maintainer sign-off.
+# Declaring a dependency here does NOT compile it; a member crate must opt in
+# via `dep = { workspace = true }`. Entries not yet referenced are reserved
+# for the milestone noted in the comment.
+# ---------------------------------------------------------------------------
+[workspace.dependencies]
+# --- used in M0 ---
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "2.0"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+sha2 = "0.10"
+blake3 = "1.5"
+
+# --- reserved for M1+ (chunk store, ingest/materialize) ---
+# ciborium: canonical binary codec for on-disk records (chosen over bincode
+# for its self-describing CBOR framing; see ADR-0002).
+ciborium = "0.2"
+# fastcdc: pin the v2020 module; chunk params live in versioned config so cut
+# points stay reproducible forever (see CLAUDE.md storage doctrine).
+fastcdc = "3.1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+zstd = "0.13"
+memmap2 = "0.9"
+tempfile = "3.10"
+walkdir = "2.5"
+
+# --- reserved for M5 (deploy gating + signatures) ---
+ed25519-dalek = "2.1"
+
+# --- test-only ---
+proptest = "1.5"
+
+# Internal crates
+got-core = { path = "crates/got-core" }
+got-store = { path = "crates/got-store" }
+got-model = { path = "crates/got-model" }
+got-format = { path = "crates/got-format" }
+got-sync = { path = "crates/got-sync" }
+
+[profile.release]
+# A single static binary is the deliverable. Optimize for size + link-time
+# whole-program optimization; strip symbols for a lean OT-floor artifact.
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

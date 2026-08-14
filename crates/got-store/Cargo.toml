@@ -1,0 +1,14 @@
+[package]
+name = "got-store"
+description = "got: append-only chunk packs + recomputable SQLite index (storage engine)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+got-core = { workspace = true }
+# M1 pulls in: fastcdc, rusqlite (bundled), zstd, memmap2, tempfile, ciborium,
+# walkdir — declared in the workspace allowlist, opted in when M1 begins.

@@ -1,0 +1,13 @@
+[package]
+name = "got-model"
+description = "got: object model — chunks, blobs, asset graph, commits, baselines, ledger"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+got-core = { workspace = true }
+serde = { workspace = true }

@@ -1,0 +1,20 @@
+[package]
+name = "got-cli"
+description = "got: the single static command-line binary"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "got"
+path = "src/main.rs"
+
+[dependencies]
+got-core = { workspace = true }
+clap = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
