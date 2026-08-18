@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/got-core",
     "crates/got-store",
+    "crates/got-prolly",
     "crates/got-model",
     "crates/got-format",
     "crates/got-sync",
@@ -57,6 +58,7 @@ proptest = "1.5"
 # Internal crates
 got-core = { path = "crates/got-core" }
 got-store = { path = "crates/got-store" }
+got-prolly = { path = "crates/got-prolly" }
 got-model = { path = "crates/got-model" }
 got-format = { path = "crates/got-format" }
 got-sync = { path = "crates/got-sync" }

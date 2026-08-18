@@ -401,6 +401,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "got-prolly"
+version = "0.0.0"
+dependencies = [
+ "got-core",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "got-store"
 version = "0.0.0"
 dependencies = [
