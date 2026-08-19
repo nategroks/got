@@ -35,6 +35,17 @@ pub struct StoreConfig {
     pub fastcdc_max: u32,
     /// zstd compression level applied to pack payloads.
     pub zstd_level: i32,
+    /// Pinned prolly-tree on-disk format version (see `got-prolly`
+    /// `FORMAT_VERSION` and ADR-0003). The asset-graph tree's node-split
+    /// function and encoding are frozen; the model layer refuses a repo whose
+    /// version it does not implement. `serde(default)` keeps older configs
+    /// (written before this field) loadable — they default to version 1.
+    #[serde(default = "default_prolly_format_version")]
+    pub prolly_format_version: u32,
+}
+
+fn default_prolly_format_version() -> u32 {
+    1
 }
 
 impl Default for StoreConfig {
@@ -46,6 +57,7 @@ impl Default for StoreConfig {
             fastcdc_avg: DEFAULT_AVG,
             fastcdc_max: DEFAULT_MAX,
             zstd_level: 3,
+            prolly_format_version: default_prolly_format_version(),
         }
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "got-model"
-description = "got: object model — chunks, blobs, asset graph, commits, baselines, ledger"
+description = "got: object model — asset graph, bitemporal commits, ledger, baselines"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,4 +10,11 @@ authors.workspace = true
 
 [dependencies]
 got-core = { workspace = true }
+got-prolly = { workspace = true }
+got-store = { workspace = true }
 serde = { workspace = true }
+ciborium = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

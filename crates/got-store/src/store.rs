@@ -441,6 +441,149 @@ impl Store {
         Ok(report)
     }
 
+    // -----------------------------------------------------------------------
+    // Object store: content-addressed immutable objects (prolly tree nodes,
+    // commits, ledger blocks). Objects are stored as single chunks in a pack —
+    // durable and recoverable like any content, deduplicated by hash. Used by
+    // the M2 model layer.
+    // -----------------------------------------------------------------------
+
+    /// Store a batch of objects in a single pack, returning each object's
+    /// content address (in input order). Objects already present deduplicate;
+    /// if none are new, no pack is written.
+    pub fn put_objects(&mut self, objects: &[Vec<u8>]) -> Result<Vec<Digest>> {
+        let algo = self.config.identity_algo()?;
+        let hashes: Vec<Digest> = objects.iter().map(|o| algo.hash(o)).collect();
+
+        let tmp = tempfile::Builder::new()
+            .prefix("objects-")
+            .suffix(".gotpack")
+            .tempfile_in(long_path(&self.quarantine_dir()))
+            .map_err(|e| StoreError::io(self.quarantine_dir(), e))?;
+        let handle = tmp
+            .as_file()
+            .try_clone()
+            .map_err(|e| StoreError::io(tmp.path(), e))?;
+        let mut pw = PackWriter::new(
+            BufWriter::new(handle),
+            algo,
+            self.config.zstd_level,
+            tmp.path().to_path_buf(),
+        )?;
+
+        let mut seen: std::collections::HashSet<Vec<u8>> = std::collections::HashSet::new();
+        let mut any_new = false;
+        for (obj, h) in objects.iter().zip(&hashes) {
+            let key = h.to_tagged_bytes();
+            if seen.contains(&key) || index::chunk_exists(&self.conn, h)? {
+                continue;
+            }
+            pw.write_chunk(h, obj)?;
+            seen.insert(key);
+            any_new = true;
+        }
+        if !any_new {
+            return Ok(hashes); // fully deduplicated — no pack
+        }
+
+        let (bufw, pack_hash, pack_len, locs) = pw.finish()?;
+        drop(bufw);
+        tmp.as_file()
+            .sync_all()
+            .map_err(|e| StoreError::io(tmp.path(), e))?;
+
+        let pack_id = format!("pack-{}.gotpack", pack_hash.to_hex());
+        let dest = self.packs_dir().join(&pack_id);
+        match tmp.persist_noclobber(long_path(&dest)) {
+            Ok(_) => fsync_dir(&self.packs_dir())?,
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(StoreError::io(&dest, e.error)),
+        }
+        self.append_manifest(&pack_id)?;
+
+        let tx = self.conn.transaction()?;
+        index::insert_pack(&tx, &pack_id, pack_len)?;
+        for loc in &locs {
+            index::insert_chunk(&tx, loc, &pack_id)?;
+        }
+        tx.commit()?;
+        Ok(hashes)
+    }
+
+    /// Store a single object, returning its content address.
+    pub fn put_object(&mut self, object: &[u8]) -> Result<Digest> {
+        Ok(self.put_objects(&[object.to_vec()])?[0])
+    }
+
+    /// Fetch an object by its content address.
+    pub fn get_object(&self, hash: &Digest) -> Result<Vec<u8>> {
+        let (pack_id, loc) = index::get_chunk_loc(&self.conn, hash)?
+            .ok_or_else(|| StoreError::NotFound(hash.to_prefixed_hex()))?;
+        let mut reader = PackReader::open(&self.packs_dir().join(&pack_id))?;
+        reader.read_chunk(&loc)
+    }
+
+    /// Whether an object with this address is stored.
+    pub fn has_object(&self, hash: &Digest) -> Result<bool> {
+        index::chunk_exists(&self.conn, hash)
+    }
+
+    /// Count of distinct stored objects/chunks (used by the structural-sharing
+    /// test to measure store growth between versions).
+    pub fn object_count(&self) -> Result<u64> {
+        index::chunk_count(&self.conn)
+    }
+
+    // -----------------------------------------------------------------------
+    // Refs: durable, mutable name → object pointers (HEAD, ledger head, …).
+    // Names are uninterpreted bytes (reftable rule). Written with the atomic
+    // protocol; authoritative durable state, not a recomputable cache. (Full
+    // reftable geometric compaction is deferred to M4 lineage; M2 rewrites the
+    // small ref set atomically.)
+    // -----------------------------------------------------------------------
+
+    fn refs_path(&self) -> PathBuf {
+        self.root.join("refs")
+    }
+
+    fn read_refs(&self) -> Result<std::collections::BTreeMap<Vec<u8>, Vec<u8>>> {
+        match std::fs::read(long_path(&self.refs_path())) {
+            Ok(bytes) if !bytes.is_empty() => ciborium::from_reader(&bytes[..])
+                .map_err(|e| StoreError::Encoding(format!("refs decode: {e}"))),
+            Ok(_) => Ok(std::collections::BTreeMap::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Ok(std::collections::BTreeMap::new())
+            }
+            Err(e) => Err(StoreError::io(self.refs_path(), e)),
+        }
+    }
+
+    /// Set a ref to point at `target`.
+    pub fn set_ref(&mut self, name: &[u8], target: &Digest) -> Result<()> {
+        let mut refs = self.read_refs()?;
+        refs.insert(name.to_vec(), target.to_tagged_bytes());
+        let mut buf = Vec::new();
+        ciborium::into_writer(&refs, &mut buf)
+            .map_err(|e| StoreError::Encoding(format!("refs encode: {e}")))?;
+        crate::fsutil::atomic_write(&self.refs_path(), &buf)
+    }
+
+    /// Resolve a ref.
+    pub fn get_ref(&self, name: &[u8]) -> Result<Option<Digest>> {
+        match self.read_refs()?.get(name) {
+            Some(t) => Ok(Some(Digest::from_tagged_bytes(t)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// List all refs.
+    pub fn list_refs(&self) -> Result<Vec<(Vec<u8>, Digest)>> {
+        self.read_refs()?
+            .into_iter()
+            .map(|(k, v)| Ok((k, Digest::from_tagged_bytes(&v)?)))
+            .collect()
+    }
+
     fn resolve_target(&self, target: &str) -> Result<(Digest, String)> {
         // 1) explicit "<algo>:<hex>"
         if let Ok(d) = Digest::from_prefixed_hex(target) {

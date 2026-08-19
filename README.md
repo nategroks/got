@@ -12,9 +12,11 @@ as a first-class object.
 
 ## Status
 
-**M1 — chunk store + ingest/materialize.** The durable, content-addressed chunk
-store is in place: FastCDC chunking, append-only packs, a recomputable SQLite
-index, and byte-exact hash-verified restore.
+**M2 — object model + Prolly-tree asset graph.** On top of the M1 chunk store:
+a DIY content-defined B-tree (`got-prolly`, history-independent + structurally
+sharing), the bitemporal object model (`got-model`) — asset graph with I5
+redundant-as-one fault handling, bitemporal commits, an append-only ledger, and
+compliance baselines — plus `got log` and `got asset show`.
 
 ```bash
 cargo build --workspace
@@ -53,7 +55,8 @@ Override the huge-file size with `GOT_LARGE_BYTES=<n>` if needed (default ≥2 G
 | ------------ | ------------------------------------------------ | -------- |
 | `got-core`   | Shared types, `HashAlgo`/`Digest`, `Milestone`   | M0       |
 | `got-store`  | Storage engine: packs + recomputable SQLite      | M1       |
-| `got-model`  | Object model records                             | M2       |
+| `got-prolly` | DIY content-defined B-tree (asset graph)         | M2       |
+| `got-model`  | Object model: assets, commits, ledger, baselines | M2       |
 | `got-format` | Versioned format drivers                         | M3       |
 | `got-sync`   | Air-gapped bundle sync                           | M4       |
 | `got-cli`    | The single static `got` binary                   | M0       |

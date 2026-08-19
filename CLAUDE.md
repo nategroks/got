@@ -103,6 +103,41 @@ Implemented across M1–M5 (crate `got-model`, persisted by `got-store`).
 - **FidelityRecord** — per-harvest observability: `full | partial | opaque`. A
   **partial harvest must never masquerade as byte-exact.**
 
+### Object model (M2) — as built
+
+Crates `got-prolly` (asset-graph tree) and `got-model` (records + orchestration).
+
+- **Asset graph = a content-defined B-tree** behind the `AssetTree` trait
+  (backend: `got-prolly`). Keyed by the stable `asset_id` GUID (16 bytes, never
+  a path); values are CBOR `AssetNode`s. **History-independent** (content-defined
+  key boundaries → root hash is a pure function of the entry set),
+  **structurally sharing** (a 1-value edit rewrites ~tree-depth nodes; measured
+  at +6 objects on a 50k tree), **O(change) diff**. The split function + node
+  encoding are a **frozen on-disk format** (`FORMAT_VERSION`, golden root-hash
+  test, `prolly_format_version` in the repo config) — changing them is a
+  migration. See ADR-0003.
+- **Tree nodes, commits, and ledger blocks are content-addressed objects** in
+  the M1 store via `Store::put_objects` / `get_object` (single-chunk packs,
+  dedup by hash). Mutable pointers (`HEAD`, `refs/ledger/head`) are durable refs
+  in `.got/refs` (atomic write; reftable geometric compaction deferred to M4).
+- **Bitemporal (I4).** A `Commit`'s `transaction_time` is intrinsic;
+  `effective_time` is **not** part of its identity — it is resolved from a
+  durable `CommitDeploy` ledger event (the commit object is never mutated).
+  Queries name their axis: `state_as_recorded_at(t)` vs `state_effective_at(t)`.
+- **I5.** `reconcile_instances` collapses agreeing redundant instances to one;
+  divergence returns a `FaultEvent` → recorded as a `Fault` ledger event with
+  **no commit created**.
+- **I6.** `commit_assets` picks the ledger `EventKind` from `author_class`:
+  node/process-authored changes are `harvest`, human ones `change-order`.
+- **Ledger** = append-only chained blocks (`LedgerBlock { prev, events }`) in
+  the object store; the flat event projection is recomputed from blocks (pure,
+  like the SQLite index). Tombstone events void earlier events for a commit;
+  `compact_ledger` rebuilds the chain into power-of-two blocks (geometric,
+  O(log n)).
+- **Baseline** carries `regime`/`approvers`/`effective_from`/`review_due`/
+  `monitoring_interval_days`; `validate()` enforces CIP-010 (`review_due ≤ 30d`,
+  `monitoring ≤ 35d`).
+
 ---
 
 ## Storage & durability doctrine
@@ -200,9 +235,11 @@ config — cut points must be reproducible forever) · `rusqlite` (bundled) ·
 
 - `gix-lock` / `gix-tempfile` are allowed **if** wrapping them beats
   reimplementing.
-- The **`prollytree` crate is SPIKE-ONLY in M2**; it is never a production
-  dependency without maintainer sign-off. M2 ships a DIY Prolly-tree fallback if
-  the spike does not clear the bar.
+- The **`prollytree` crate was SPIKE-ONLY in M2** and the spike returned
+  **NO-GO** (116+ transitive deps even minimal; default balancing is
+  insertion-order-dependent — see ADR-0003). It is **not** in the allowlist. M2
+  ships the DIY `got-prolly` (deps: `got-core` only) behind the `AssetTree`
+  trait, so the backend stays swappable.
 - `hex` is intentionally **not** used — got-core hand-rolls hex to keep the
   dependency surface minimal.
 
@@ -214,8 +251,10 @@ Build strictly in order. Do not start a milestone's code before the previous
 one's Definition of Done is met.
 
 - **M0 — scaffold + CI.** ✅ done
-- **M1 — chunk store + ingest/materialize.** ✅ done *(current)*
+- **M1 — chunk store + ingest/materialize.** ✅ done
 - **M2 — object model + Prolly-tree asset graph** (spike-first, DIY fallback).
+  ✅ done *(current)* — spike NO-GO on the `prollytree` crate; DIY `got-prolly`
+  backend shipped (see ADR-0003).
 - **M3 — format drivers + dual-hash + semantic diff.**
 - **M4 — verbs** (harvest / drift / ledger / baseline / lock) **+ bundle sync.**
 - **M5 — deploy gating + signatures.**
@@ -231,6 +270,12 @@ Verb → milestone map (also encoded in `got-cli`): `init` → M1; `harvest`,
 check + full index reconstruction from packs). These exist to exercise the
 store; `ingest` is **not** a harvest and carries no plant semantics.
 
+**Dev verbs (M2, temporary).** `log` (renamed to `ledger` in M4) renders commits
+with **both** time axes and `author_class`; `asset show <asset_id>` inspects a
+node by its stable GUID. Both read the object model; there is no M2 CLI verb to
+*create* commits (that arrives with `harvest` / `change-order` in M4), so on a
+fresh repo they render empty.
+
 ---
 
 ## Workspace layout
@@ -245,8 +290,9 @@ got/
 │   └── 0002-storage-doctrine.md
 ├── .github/workflows/ci.yml   # Linux test + Windows static exe + wine smoke
 └── crates/
-    ├── got-core/              # shared types, HashAlgo/Digest, Milestone
+    ├── got-core/              # shared types, HashAlgo/Digest, Milestone, fspath
     ├── got-store/             # storage engine (packs + recomputable SQLite)  [M1]
+    ├── got-prolly/            # DIY content-defined B-tree (asset graph)       [M2]
     ├── got-model/             # object model records                          [M2]
     ├── got-format/            # versioned format drivers                       [M3]
     ├── got-sync/              # air-gapped bundle sync                         [M4]
@@ -254,7 +300,9 @@ got/
 ```
 
 Crate dependency direction (no cycles): `got-core` ← everything;
-`got-store` ← `got-sync`; `got-cli` depends on all.
+`got-prolly` depends on `got-core` only (storage-agnostic); `got-model` depends
+on `got-core` + `got-prolly` + `got-store`; `got-store` ← `got-sync`; `got-cli`
+depends on all.
 
 ---
 

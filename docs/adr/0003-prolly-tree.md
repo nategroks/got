@@ -91,6 +91,33 @@ never with the tree alone. The bench asserts `visited ≤ changes·8 + 8` and fa
 CI if diff regresses toward O(tree); a fast variant of the same gate runs in the
 normal test job (`tests/properties.rs::diff_stays_proportional_to_change`).
 
+## Frozen on-disk format (a format commitment, like FastCDC params)
+
+The node-split function and node encoding determine **every root hash in every
+repository, forever**. They get the same treatment as the M1 FastCDC cut-point
+parameters: versioned, pinned, and migration-bearing.
+
+Pinned (`got_prolly::FORMAT_VERSION = 1`):
+
+- **Split boundary:** a node closes after a key whose **SHA-256** has
+  `BOUNDARY_BITS = 5` low zero bits (little-endian first 4 bytes), average
+  fan-out 32; hard cap `MAX_NODE = 512` entries.
+- **Identity hash:** SHA-256 (I3), algorithm-tagged via `got_core::hash`.
+- **Node encoding:** `kind/level u8` (0 = leaf), `count u32-le`, then entries —
+  leaf `(klen u32, key, vlen u32, val)`, internal `(klen u32, key, u8 tagged-hash
+  len, tagged child hash)`. All little-endian.
+
+Guards:
+
+- A **golden root-hash known-answer test**
+  (`tests/properties.rs::frozen_format_golden_root`) pins a fixed 1000-entry set
+  to `sha256:39dcd20e…51fc`. Any change to boundary, encoding, or hash breaks it.
+- Each repository records `prolly_format_version` in its store `config`; the
+  model layer refuses to open a repo whose version it does not implement.
+
+Changing any of the above is a **repository-format migration**, never a
+refactor: bump `FORMAT_VERSION`, provide a migration, and update the golden root.
+
 ## Consequences
 
 - `got-prolly` is a first-class workspace crate (deps: `got-core` only). Added
@@ -98,3 +125,4 @@ normal test job (`tests/properties.rs::diff_stays_proportional_to_change`).
 - The `prollytree` crate is **not** added to the dependency allowlist.
 - Termination of the level-building loop is guaranteed by a max-node cap plus a
   no-progress collapse (never observed; a theoretical all-boundaries guard).
+- The split parameters are a frozen on-disk format (above), not tunables.

@@ -113,6 +113,12 @@ fn decode_chunk_list(bytes: &[u8]) -> Result<Vec<Digest>> {
     Ok(out)
 }
 
+/// Count of distinct stored chunks/objects.
+pub fn chunk_count(conn: &Connection) -> Result<u64> {
+    let n: i64 = conn.query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))?;
+    Ok(n as u64)
+}
+
 /// Whether a chunk with this identity is already stored.
 pub fn chunk_exists(conn: &Connection, hash: &Digest) -> Result<bool> {
     let found: Option<i64> = conn

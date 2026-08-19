@@ -72,6 +72,16 @@ enum Command {
         rebuild_index: bool,
     },
 
+    /// Show the commit log with both time axes and author class (temporary dev
+    /// verb; renamed to `ledger` in M4).
+    Log,
+
+    /// Inspect the plant asset graph.
+    Asset {
+        #[command(subcommand)]
+        command: AssetCommand,
+    },
+
     // --- capture & compare -------------------------------------------------
     /// Read-only capture from a plant or its exports. Never writes to prod.
     Harvest,
@@ -113,6 +123,16 @@ enum Command {
     Attest,
 }
 
+/// Subcommands of `got asset`.
+#[derive(Debug, Subcommand)]
+enum AssetCommand {
+    /// Show a single asset by its stable asset_id (32 hex chars).
+    Show {
+        /// The asset's stable GUID, in hex.
+        asset_id: String,
+    },
+}
+
 impl Command {
     /// Milestone for verbs that are still stubs.
     fn stub_milestone(&self) -> Milestone {
@@ -135,6 +155,7 @@ impl Command {
             | Command::Ingest { .. }
             | Command::Materialize { .. }
             | Command::Fsck { .. } => Milestone::M1,
+            Command::Log | Command::Asset { .. } => Milestone::M2,
         }
     }
 
@@ -232,6 +253,61 @@ fn run(command: &Command) -> Result<()> {
             );
             Ok(())
         }
+        Command::Log => {
+            let cwd = std::env::current_dir().context("resolving current directory")?;
+            let model = got_model::Model::discover(&cwd).context("opening repository")?;
+            let log = model.log().context("reading log")?;
+            if log.is_empty() {
+                println!("no commits yet");
+            }
+            for (id, c) in log {
+                let short: String = id.to_hex().chars().take(12).collect();
+                println!("commit {short}  [{}]", c.author_class.label());
+                println!("  author:          {}", c.author);
+                println!("  transaction_time: {}", c.transaction_time);
+                match c.effective_time {
+                    Some(t) => println!("  effective_time:   {t}"),
+                    None => println!("  effective_time:   (not yet effective on plant)"),
+                }
+                if let Some(wo) = &c.work_order_ref {
+                    println!("  work_order:       {wo}");
+                }
+                if !c.message.is_empty() {
+                    println!("  {}", c.message);
+                }
+                println!();
+            }
+            Ok(())
+        }
+        Command::Asset {
+            command: AssetCommand::Show { asset_id },
+        } => {
+            let cwd = std::env::current_dir().context("resolving current directory")?;
+            let model = got_model::Model::discover(&cwd).context("opening repository")?;
+            let id = got_model::AssetId::from_hex(asset_id)
+                .with_context(|| format!("invalid asset_id (need 32 hex chars): {asset_id}"))?;
+            match model.asset_show(&id).context("looking up asset")? {
+                None => println!("asset {asset_id}: not found at HEAD"),
+                Some(node) => {
+                    println!("asset {}", node.asset_id);
+                    println!("  level:  {:?}", node.level);
+                    println!("  name:   {}", node.name);
+                    if let Some(p) = &node.parent {
+                        println!("  parent: {p}");
+                    }
+                    if !node.physical_instances.is_empty() {
+                        println!("  physical_instances:");
+                        for pi in &node.physical_instances {
+                            println!("    - {} = {}", pi.instance_id, pi.value_hash);
+                        }
+                    }
+                    if !node.value.is_empty() {
+                        println!("  value:  {}", String::from_utf8_lossy(&node.value));
+                    }
+                }
+            }
+            Ok(())
+        }
         Command::Attest => {
             println!(
                 "got attest: reserved for v2 (historian / proof-test \
@@ -291,6 +367,8 @@ mod tests {
             "ingest",
             "materialize",
             "fsck",
+            "log",
+            "asset",
             "harvest",
             "drift",
             "reconcile",

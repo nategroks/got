@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 got-core = { workspace = true }
 got-store = { workspace = true }
+got-model = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }

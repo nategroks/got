@@ -97,17 +97,35 @@ impl NodeStore for MemNodeStore {
 }
 
 // ---------------------------------------------------------------------------
-// Content-defined boundaries
+// FROZEN ON-DISK FORMAT (see docs/adr/0003-prolly-tree.md)
 // ---------------------------------------------------------------------------
+//
+// The split function and node encoding below determine **every root hash in
+// every repository, forever** — exactly like the FastCDC cut-point parameters
+// in the M1 store. They are a versioned on-disk format commitment: changing any
+// of them is a repository-format migration, never a refactor. A golden
+// root-hash test (`tests/properties.rs::frozen_format_golden_root`) pins the
+// whole pipeline (boundary + encoding + hash) to a known answer so an accidental
+// change fails CI.
+//
+// A repository records [`FORMAT_VERSION`] in its store config; bumping it is a
+// deliberate, migration-bearing act.
 
-// A node boundary is placed after a key whose hash has BITS low zero bits, so
-// the average node holds 2^BITS entries. Because the decision depends only on
-// the key's content (never its position), an edit that leaves the key set
-// unchanged cannot move any boundary. Evaluated over sorted key order, the
-// chunking is a pure function of the key/value set (history independence).
-const BOUNDARY_BITS: u32 = 5; // average fan-out ~32
-const MAX_NODE: usize = 1 << (BOUNDARY_BITS + 4); // hard cap: 512 entries
+/// Version of the frozen prolly tree format (split function + node encoding).
+/// Recorded in the repository config; a change here is a format migration.
+pub const FORMAT_VERSION: u32 = 1;
 
+/// Boundary parameter: a node closes after a key whose SHA-256 has this many low
+/// zero bits — average fan-out `2^BOUNDARY_BITS`. **Frozen.**
+pub const BOUNDARY_BITS: u32 = 5; // average fan-out ~32
+
+/// Hard cap on entries per node, bounding worst-case node size. **Frozen.**
+pub const MAX_NODE: usize = 1 << (BOUNDARY_BITS + 4); // 512 entries
+
+// The boundary decision depends only on the key's content (never its position),
+// so an edit that leaves the key set unchanged cannot move any boundary;
+// evaluated over sorted key order it is a pure function of the entry set (this
+// is what delivers history independence). SHA-256 is the identity hash (I3).
 fn is_boundary(key: &[u8]) -> bool {
     let d = HashAlgo::Sha256.hash(key);
     let raw = d.raw();

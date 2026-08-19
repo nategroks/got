@@ -73,6 +73,12 @@ jobs:
       - name: Run ignored heavy tests (release)
         run: cargo test -p got-store -p got-cli --release -- --ignored --nocapture
 
+      # Diff-proportionality gate at spec scale (≥50k nodes). The bench asserts
+      # O(change) and exits non-zero if diff regresses toward O(tree) — this is
+      # the permanent guard for M2 bar (b).
+      - name: Prolly diff-proportionality gate (50k nodes)
+        run: cargo bench -p got-prolly
+
   # ---------------------------------------------------------------------------
   # Windows: produce the single static .exe that is got's real deliverable.
   #

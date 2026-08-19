@@ -119,6 +119,33 @@ proptest! {
     }
 }
 
+/// FORMAT FREEZE: a fixed entry set must always produce this exact root hash.
+///
+/// This pins the entire on-disk pipeline — the content-defined split function,
+/// the node byte encoding, and the identity hash — to a known answer. Any change
+/// that would alter stored root hashes (hence every repository's identities)
+/// fails here. Updating this constant is a deliberate format migration, not a
+/// test fix. See `docs/adr/0003-prolly-tree.md` and `got_prolly::FORMAT_VERSION`.
+#[test]
+fn frozen_format_golden_root() {
+    assert_eq!(got_prolly::FORMAT_VERSION, 1);
+    let mut store = MemNodeStore::new();
+    let mut t = ProllyTree::new();
+    for i in 0..1000u32 {
+        t.insert(
+            format!("asset/{i:06}").into_bytes(),
+            format!("v={}", i * 3 % 97).into_bytes(),
+        );
+    }
+    let root = t.commit(&mut store).unwrap();
+    assert_eq!(
+        root.to_prefixed_hex(),
+        "sha256:39dcd20e51e1f4aff53ff164fcdc41794f35f8b6bdea85f2e04b2cdaffef51fc",
+        "prolly on-disk format changed — this is a repository-format migration, \
+         not a test fix (see ADR-0003)"
+    );
+}
+
 /// CI gate: a single-entry change on a mid-size tree must diff by visiting only
 /// a sliver of the tree (fails if diff regresses to O(tree)).
 #[test]

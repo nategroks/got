@@ -368,6 +368,7 @@ dependencies = [
  "anyhow",
  "clap",
  "got-core",
+ "got-model",
  "got-store",
  "tempfile",
  "tracing",
@@ -396,8 +397,13 @@ dependencies = [
 name = "got-model"
 version = "0.0.0"
 dependencies = [
+ "ciborium",
  "got-core",
+ "got-prolly",
+ "got-store",
  "serde",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]
