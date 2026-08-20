@@ -197,7 +197,7 @@ impl Hasher {
 /// Equality and hashing consider both the algorithm and the raw bytes, so a
 /// SHA-256 digest and a BLAKE3 digest over the same content are never equal —
 /// exactly the property I3 depends on.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Digest {
     algo: HashAlgo,
     /// Only the first `algo.digest_len()` bytes are significant; the remainder
