@@ -8,29 +8,24 @@
 //!
 //! Nothing here touches the filesystem, the network, or a plant. It is pure,
 //! deterministic, and safe to depend on from anywhere.
-//!
-//! ## What lives here in M0
-//! * [`hash`] — [`HashAlgo`], [`Digest`], and the algorithm-id-tagged wire
-//!   form that satisfies prime directive **I3 (DUAL-HASH)** and the hash
-//!   abstraction storage doctrine.
-//!
-//! Later milestones grow this crate with the shared bitemporal stamp and
-//! author-class types; those are sketched below but intentionally not built
-//! yet (M0 is scaffold only).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod author;
 pub mod hash;
+pub mod time;
 
+pub use author::AuthorClass;
 pub use hash::{Digest, HashAlgo, HashError, Hasher, MAX_DIGEST_LEN};
+pub use time::Timestamp;
 
 /// The milestone an unbuilt feature is scheduled for. Used by CLI stubs so a
 /// user always learns *when* a verb becomes real, not merely that it is
 /// missing. Kept here so every crate names milestones the same way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Milestone {
-    /// M0 — scaffold + CI (this milestone).
+    /// M0 — scaffold + CI.
     M0,
     /// M1 — chunk store + ingest/materialize.
     M1,

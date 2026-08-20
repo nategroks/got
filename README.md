@@ -12,22 +12,28 @@ as a first-class object.
 
 ## Status
 
-**M0 — scaffold + CI.** The workspace, the algorithm-tagged hash abstraction,
-and the CLI verb surface (stubs) are in place. No storage code yet.
+**M2 — object model + Prolly-tree asset graph.** M0 scaffold is in place; M1
+pack store is still ahead (the tree talks to a `ChunkStore` trait so packs can
+slot in). M2 shipped `got-prolly` after a NO-GO on the `prollytree` crate
+([ADR 0003](./docs/adr/0003-prolly-tree.md)).
 
 ```bash
 cargo build --workspace
 cargo test  --workspace
+cargo bench -p got-model --bench diff_proportionality
 ./target/debug/got --version
-./target/debug/got harvest        # → "got harvest: not yet implemented (M4)"
+./target/debug/got log --fixture bitemporal --axis recorded
+./target/debug/got log --fixture bitemporal --axis effective
+./target/debug/got asset show --fixture bitemporal --axis recorded
 ```
 
 ## Where to start
 
 - **[CLAUDE.md](./CLAUDE.md)** — prime directives, vocabulary, object model,
-  storage doctrine, milestones, and a build-M1-from-scratch guide.
+  storage doctrine, milestones.
 - **[docs/adr/0001-identity-and-hashing.md](./docs/adr/0001-identity-and-hashing.md)**
 - **[docs/adr/0002-storage-doctrine.md](./docs/adr/0002-storage-doctrine.md)**
+- **[docs/adr/0003-prolly-tree.md](./docs/adr/0003-prolly-tree.md)** — spike, NO-GO, DIY tree.
 
 ## Workspace
 
@@ -35,10 +41,10 @@ cargo test  --workspace
 | ------------ | ------------------------------------------------ | -------- |
 | `got-core`   | Shared types, `HashAlgo`/`Digest`, `Milestone`   | M0       |
 | `got-store`  | Storage engine: packs + recomputable SQLite      | M1       |
-| `got-model`  | Object model records                             | M2       |
+| `got-model`  | Object model + Prolly-tree asset graph           | M2       |
 | `got-format` | Versioned format drivers                         | M3       |
 | `got-sync`   | Air-gapped bundle sync                           | M4       |
-| `got-cli`    | The single static `got` binary                   | M0       |
+| `got-cli`    | The single static `got` binary                   | M0+      |
 
 ## Design tenets
 

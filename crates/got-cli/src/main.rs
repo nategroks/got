@@ -3,14 +3,18 @@
 //! Every verb in got's vocabulary is registered here (see `CLAUDE.md`
 //! "Vocabulary"). git terms are forbidden in the UX on purpose: got is not git.
 //!
-//! In M0 every verb is a **stub** that prints the milestone it becomes real in.
-//! This keeps the surface honest — a user always learns *when* a capability
-//! arrives, never gets a silent no-op, and never sees git vocabulary.
+//! M2 wires `log` (rename to `ledger` in M4) and `asset show`. Remaining verbs
+//! are stubs that print the milestone they become real in.
 
 #![forbid(unsafe_code)]
 
+use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
-use got_core::Milestone;
+use got_core::{Milestone, Timestamp};
+use got_model::{
+    first_parameter_id, format_asset, format_commit, harvest_actor, synthetic_plant, EventKind,
+    Repository, TimeAxis, MONDAY_RECORDED, TUESDAY_NOON, WEDNESDAY_LOADED,
+};
 
 /// got — a bitemporal, reconciliation-centric configuration ledger for live
 /// distributed control systems.
@@ -23,8 +27,8 @@ use got_core::Milestone;
                   configuration. It is inspired by git's correctness \
                   engineering but is not git: its own object model, storage \
                   engine, and vocabulary.\n\n\
-                  This build is an M0 scaffold: every verb is registered but \
-                  prints the milestone it becomes real in."
+                  M2: `got log` and `got asset show` are live. Other verbs \
+                  print the milestone they become real in."
 )]
 struct Cli {
     /// Increase log verbosity (repeat for more: -v, -vv).
@@ -60,8 +64,25 @@ enum Command {
     Baseline,
     /// Show the durable per-asset evolution line (not a cheap branch).
     Lineage,
-    /// Query the bitemporal, append-only event-sourced audit trail.
+    /// Query the bitemporal, append-only event-sourced audit trail (M4).
     Ledger,
+    /// Render records with both timestamps and author_class (M2; becomes `ledger` in M4).
+    Log {
+        /// Built-in fixture when no on-disk repository exists yet (M1).
+        #[arg(long, default_value = "bitemporal")]
+        fixture: String,
+        /// Time axis: `recorded` (transaction_time) or `effective` (plant time).
+        #[arg(long, default_value = "recorded")]
+        axis: String,
+        /// RFC-3339-ish millis timestamp; default depends on the fixture.
+        #[arg(long)]
+        at: Option<i64>,
+    },
+    /// Inspect a logical asset.
+    Asset {
+        #[command(subcommand)]
+        cmd: AssetCmd,
+    },
     /// Record a signed human MOC commit with a work-order reference.
     ChangeOrder,
 
@@ -82,13 +103,31 @@ enum Command {
     Attest,
 }
 
+/// `got asset` subcommands.
+#[derive(Debug, Subcommand)]
+enum AssetCmd {
+    /// Show one logical asset by stable GUID.
+    Show {
+        /// Asset id (`8-4-4-4-12` hex). Defaults to the fixture's first parameter.
+        asset_id: Option<String>,
+        /// Built-in fixture (`bitemporal` or `plant`).
+        #[arg(long, default_value = "bitemporal")]
+        fixture: String,
+        /// Time axis: `recorded` or `effective`.
+        #[arg(long, default_value = "recorded")]
+        axis: String,
+        /// Timestamp in unix millis.
+        #[arg(long)]
+        at: Option<i64>,
+    },
+}
+
 impl Command {
-    /// Which milestone makes this verb real. Every stub reports this so users
-    /// know exactly when to expect the capability.
+    /// Which milestone makes this verb real.
     fn milestone(&self) -> Milestone {
         match self {
             Command::Init => Milestone::M1,
-
+            Command::Log { .. } | Command::Asset { .. } => Milestone::M2,
             Command::Harvest
             | Command::Drift
             | Command::Reconcile
@@ -100,12 +139,7 @@ impl Command {
             | Command::ChangeOrder
             | Command::Bundle
             | Command::ApplyBundle => Milestone::M4,
-
             Command::StageDeploy | Command::CommitDeploy => Milestone::M5,
-
-            // attest is reserved for v2 — fields only, no behavior. It is not
-            // on the M0–M5 track; report it as the last shipping milestone so
-            // the message is unambiguous but not misleading.
             Command::Attest => Milestone::M5,
         }
     }
@@ -122,6 +156,8 @@ impl Command {
             Command::Baseline => "baseline",
             Command::Lineage => "lineage",
             Command::Ledger => "ledger",
+            Command::Log { .. } => "log",
+            Command::Asset { .. } => "asset",
             Command::ChangeOrder => "change-order",
             Command::StageDeploy => "stage-deploy",
             Command::CommitDeploy => "commit-deploy",
@@ -136,23 +172,149 @@ fn main() {
     let cli = Cli::parse();
     init_tracing(cli.verbose);
 
-    match &cli.command {
-        // `attest` gets a bespoke, honest message: it is a v2 reservation, not
-        // a scheduled M0–M5 verb.
+    let result = match &cli.command {
         Command::Attest => {
             println!(
                 "got attest: reserved for v2 (historian / proof-test \
                  attestation). Fields are reserved; no behavior is built."
             );
+            Ok(())
         }
+        Command::Log { fixture, axis, at } => cmd_log(fixture, axis, *at),
+        Command::Asset { cmd } => cmd_asset(cmd),
         cmd => {
             println!(
                 "got {}: not yet implemented ({})",
                 cmd.verb(),
                 cmd.milestone()
             );
+            Ok(())
+        }
+    };
+    if let Err(e) = result {
+        eprintln!("got: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn cmd_log(fixture: &str, axis: &str, at: Option<i64>) -> Result<()> {
+    let repo = build_fixture(fixture)?;
+    let axis = parse_axis(axis, at, fixture)?;
+    println!("got log  axis={axis}  fixture={fixture}  (M2; becomes `got ledger` in M4)\n");
+    let records = repo.log(axis);
+    if records.is_empty() {
+        println!("(no records visible on this axis)");
+        return Ok(());
+    }
+    for c in records {
+        println!("{}\n", format_commit(c));
+    }
+    println!(
+        "hint: got asset show {} --fixture {fixture} --axis recorded",
+        first_parameter_id()
+    );
+    Ok(())
+}
+
+fn cmd_asset(cmd: &AssetCmd) -> Result<()> {
+    match cmd {
+        AssetCmd::Show {
+            asset_id,
+            fixture,
+            axis,
+            at,
+        } => {
+            let repo = build_fixture(fixture)?;
+            let axis = parse_axis(axis, *at, fixture)?;
+            let id = match asset_id {
+                Some(s) => got_model::AssetId::parse(s)?,
+                None => first_parameter_id(),
+            };
+            match repo.asset_at(id, axis)? {
+                Some(node) => {
+                    println!("got asset show  axis={axis}\n");
+                    println!("{}", format_asset(&node));
+                }
+                None => bail!("no asset {id} visible on this axis"),
+            }
+            Ok(())
         }
     }
+}
+
+fn parse_axis(axis: &str, at: Option<i64>, fixture: &str) -> Result<TimeAxis> {
+    let default = match fixture {
+        "bitemporal" => TUESDAY_NOON,
+        _ => Timestamp::from_millis(at.unwrap_or(WEDNESDAY_LOADED.as_millis())),
+    };
+    let ts = at.map(Timestamp::from_millis).unwrap_or(default);
+    match axis {
+        "recorded" | "transaction" | "tx" => Ok(TimeAxis::recorded(ts)),
+        "effective" | "plant" => Ok(TimeAxis::effective(ts)),
+        other => bail!("unknown time axis {other:?} (use recorded|effective) — I4"),
+    }
+}
+
+fn build_fixture(name: &str) -> Result<Repository<got_model::MemoryChunkStore>> {
+    match name {
+        "bitemporal" => Ok(fixture_bitemporal()?),
+        "plant" => Ok(fixture_plant()?),
+        other => bail!("unknown fixture {other:?} (use bitemporal|plant)"),
+    }
+}
+
+fn fixture_bitemporal() -> Result<Repository<got_model::MemoryChunkStore>> {
+    let mut repo = Repository::memory()?;
+    let mut node = got_model::AssetNode {
+        asset_id: first_parameter_id(),
+        level: got_model::AssetLevel::Parameter,
+        name: "TIC-101.SP".into(),
+        parent_id: None,
+        physical_instances: Default::default(),
+        payload: b"72.0".to_vec(),
+    };
+    repo.put_asset(&node)?;
+    repo.record(
+        harvest_actor(),
+        Timestamp::from_millis(MONDAY_RECORDED.as_millis() - 86_400_000),
+        Some(Timestamp::from_millis(
+            MONDAY_RECORDED.as_millis() - 86_400_000,
+        )),
+        None,
+        "initial harvest".into(),
+        true,
+        EventKind::Harvest,
+    )?;
+    node.payload = b"80.0".to_vec();
+    repo.put_asset(&node)?;
+    let monday = repo.record(
+        harvest_actor(),
+        MONDAY_RECORDED,
+        None,
+        Some("WO-4417".into()),
+        "SP 72 → 80, recorded Monday, awaiting load".into(),
+        true,
+        EventKind::ChangeOrder,
+    )?;
+    repo.load_commit(monday.id, WEDNESDAY_LOADED, harvest_actor())?;
+    Ok(repo)
+}
+
+fn fixture_plant() -> Result<Repository<got_model::MemoryChunkStore>> {
+    let mut repo = Repository::memory()?;
+    for node in synthetic_plant() {
+        repo.put_asset(&node)?;
+    }
+    repo.record(
+        harvest_actor(),
+        MONDAY_RECORDED,
+        Some(MONDAY_RECORDED),
+        None,
+        "synthetic plant harvest".into(),
+        true,
+        EventKind::Harvest,
+    )?;
+    Ok(repo)
 }
 
 /// Wire up `tracing` to stderr. Verbosity from `-v` flags is overridden by
@@ -174,7 +336,6 @@ fn init_tracing(verbose: u8) {
         .with_writer(std::io::stderr)
         .finish();
 
-    // Ignore the error if a subscriber is already set (e.g. in tests).
     let _ = tracing::subscriber::set_global_default(subscriber);
 }
 
@@ -185,8 +346,6 @@ mod tests {
 
     #[test]
     fn cli_definition_is_valid() {
-        // Fails at test time if the derive produces an inconsistent command
-        // tree (duplicate names, bad arg config, etc.).
         Cli::command().debug_assert();
     }
 
@@ -204,6 +363,8 @@ mod tests {
             "baseline",
             "lineage",
             "ledger",
+            "log",
+            "asset",
             "change-order",
             "stage-deploy",
             "commit-deploy",
@@ -218,6 +379,8 @@ mod tests {
     #[test]
     fn no_git_vocabulary_leaks_into_verbs() {
         // git terms are forbidden in the UX (CLAUDE.md "Vocabulary").
+        // `log` is an M2 exception named by the milestone prompt; it is renamed
+        // to `ledger` in M4. `commit` as a verb remains forbidden.
         let cmd = Cli::command();
         let forbidden = [
             "merge", "branch", "checkout", "clone", "commit", "push", "pull", "stash",
